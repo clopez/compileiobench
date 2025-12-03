@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 #
 # sample usage: compilebench -D some_working_dir see compilebench -h for more
 #
@@ -39,8 +39,9 @@
 
 import os, sys, time, random, signal
 from optparse import OptionParser
+from functools import cmp_to_key
 
-VERSION = "0.6"
+VERSION = "0.7"
 
 def maybe_sync():
     if run_syncs:
@@ -54,7 +55,7 @@ def pathcomp(x, y):
         return -1
     if diry in x:
         return 1
-    return cmp(x, y)
+    return (x > y) - (x < y)
 
 # simple recursive directory rm.  Have not yet checked to see if it
 # is dramatically slower than system('rm -rf') TODO
@@ -74,9 +75,9 @@ def rmrf(dirname):
     return (user, system, real)
 
 def random_order(dhash, rnd):
-    keys = dhash.keys()
+    keys = list(dhash.keys())
     rnd.shuffle(keys)
-    ret = [ (str, dhash[str]) for str in keys ]
+    ret = [ (key_str, dhash[key_str]) for key_str in keys ]
     return ret
 
 def native_order(dhash, tag):
@@ -89,17 +90,17 @@ def native_order(dhash, tag):
         dirname = 'native-%d' % i
         fullpath = os.path.join(benchdir, dirname)
 
-    sorted = dhash.keys()
-    sorted.sort(cmp=pathcomp)
+    sorted_list = list(dhash.keys())
+    sorted_list.sort(key=cmp_to_key(pathcomp))
     tmplist = []
-    for x in sorted:
+    for x in sorted_list:
         tmplist.append((x, dhash[x]))
     run_directory(tmplist, dirname, "native %s" % tag)
     baselen = len(fullpath) + 1
     for root, dirs, files in os.walk(fullpath, topdown=True):
         for name in files:
-            str = os.path.join(root, name)[baselen:]
-            native.append((str, dhash[str]))
+            relpath = os.path.join(root, name)[baselen:]
+            native.append((relpath, dhash[relpath]))
     rmrf(dirname)
     os.rmdir(fullpath)
     return native
@@ -113,7 +114,7 @@ def read_dirtree(dirname):
     start_time = os.times()
     for root, dirs, files in os.walk(dirname, topdown=True):
         for name in files:
-            fp = file(os.path.join(root, name))
+            fp = open(os.path.join(root, name), 'rb')
             while True:
                 readbuf = fp.read(bufsize)
                 if not readbuf:
@@ -131,7 +132,7 @@ def read_dirtree(dirname):
 
     sys.stderr.write("read dir %s in %.2f %.2f MB/s\n" % (orig_dirname,
                       real, mbs))
-                     
+
     return (user, system, mbs)
 
 def stat_dirtree(dirname):
@@ -155,7 +156,7 @@ def stat_dirtree(dirname):
 
 # parse a dataset file.  format: filename size
 def read_dataset(dirname, filename):
-    fp = file(os.path.join(dirname, filename))
+    fp = open(os.path.join(dirname, filename))
     lines = {}
     for x in fp:
         words = x.split()
@@ -189,7 +190,7 @@ def clean_directory(dataset, dirname):
     sys.stderr.write("clean %s %dMB in %.2f seconds (%.2f MB/s)\n" % (dirname,
                       total_bytes, real, mbs))
     return (user, system, mbs)
-                         
+
 # given a dataset, create all the files it describes in 'dirname'.
 # operation is used for printing to stderr.  If unlink is true, files are
 # unlinked before they are written.  If readfirst is true, files are read
@@ -222,7 +223,7 @@ def run_directory(dataset, dirname, operation, unlink=False, readfirst=False):
         if unlink:
             try: os.unlink(fname)
             except: pass
-        fp = file(fname, 'a+')
+        fp = open(fname, 'a+b')
         if readfirst:
             totalread = 0
             while True:
@@ -254,7 +255,7 @@ def run_directory(dataset, dirname, operation, unlink=False, readfirst=False):
     sys.stderr.write("%s %s %dMB in %.2f seconds (%.2f MB/s)\n" % (operation,
                      dirname, total_bytes, real, mbs))
     return (user, system, mbs)
-                         
+
 # big container of datasets, statistics and hashes that record which
 # directories are currently in a given state.
 #
@@ -336,8 +337,8 @@ def patch_one_dir(dset, rnd):
     good = [ x for x in op if len(x[1]) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
-    dir = rnd.choice(ch[1].keys())
+    ch = good[rnd.choice(range(0, len(good)))]
+    dir = rnd.choice(list(ch[1].keys()))
     if not dir:
         return 0
     if rnd.randint(0, 3) == 1:
@@ -360,9 +361,9 @@ def compile_one_dir(dset, rnd):
     good = [ x for x in op if len(x[1]) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
+    ch = good[rnd.choice(range(0, len(good)))]
 
-    dir = rnd.choice(ch[1].keys())
+    dir = rnd.choice(list(ch[1].keys()))
     if not dir:
         return 0
     mbs = run_directory(ch[0], dir, "compile dir")
@@ -381,10 +382,10 @@ def clean_one_dir(dset, rnd):
     good = [ x for x in op if len(x[1]) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
+    ch = good[rnd.choice(range(0, len(good)))]
     if len(ch[1]) == 0:
         return 0
-    dir = rnd.choice(ch[1].keys())
+    dir = rnd.choice(list(ch[1].keys()))
     if not dir:
         return 0
     mbs = clean_directory(ch[0], dir)
@@ -400,8 +401,8 @@ def delete_one_dir(dset, rnd):
     good = [ x for x in op if len(x) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
-    dir = rnd.choice(ch.keys())
+    ch = good[rnd.choice(range(0, len(good)))]
+    dir = rnd.choice(list(ch.keys()))
     seconds = rmrf(dir)
     del ch[dir]
     sys.stderr.write("delete %s in %.2f seconds\n" % (dir, seconds[2]));
@@ -418,8 +419,8 @@ def read_one_dir(dset, rnd):
     good = [ x for x in op if len(x) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
-    dir = rnd.choice(ch.keys())
+    ch = good[rnd.choice(range(0, len(good)))]
+    dir = rnd.choice(list(ch.keys()))
     mbs = read_dirtree(dir)
     if ch == dset.unpatched_compiled_dirs or ch == dset.patched_compiled_dirs:
         add_times(dset.read_compiled_stats, mbs)
@@ -434,8 +435,8 @@ def stat_one_dir(dset, rnd):
     good = [ x for x in op if len(x) > 0 ]
     if len(good) == 0:
         return 0
-    ch = good[rnd.choice(xrange(0, len(good)))]
-    dir = rnd.choice(ch.keys())
+    ch = good[rnd.choice(range(0, len(good)))]
+    dir = rnd.choice(list(ch.keys()))
     seconds = stat_dirtree(dir)
     if ch == dset.unpatched_compiled_dirs or ch == dset.patched_compiled_dirs:
         add_times(dset.stat_compiled_stats, seconds)
@@ -456,18 +457,18 @@ def create_one_dir(dset, rnd):
 def print_stat(stat, tag, desc):
     runs = stat[-1]
     if (runs == 0):
-        print "no runs for %s" % tag
+        print("no runs for %s" % tag)
     else:
         user = stat[0] / runs
         system = stat[1] / runs
         avg = stat[2] / runs
-        print "%s total runs %d avg %.2f %s (user %.2fs sys %.2fs)" % (tag,
-               runs, avg, desc, user, system)
+        print("%s total runs %d avg %.2f %s (user %.2fs sys %.2fs)" % (tag,
+               runs, avg, desc, user, system))
 
 # print average stats for all the phases.
 def print_all_stats(dset):
-    print "\nrun complete:"
-    print "=" * 74
+    print("\nrun complete:")
+    print("=" * 74)
     print_stat(dset.initial_create_stats, "intial create", "MB/s")
     print_stat(dset.create_stats, "create", "MB/s")
     print_stat(dset.patch_stats, "patch", "MB/s")
@@ -485,17 +486,17 @@ def drop_caches():
 
     if not drop_caches_err and not options.no_sync:
         try:
-            fp = file('/proc/sys/vm/drop_caches', 'w')
+            fp = open('/proc/sys/vm/drop_caches', 'w')
             fp.write('3')
             fp.close()
         except:
             sys.stderr.write("error on drop caches, will skip it from now on\n")
             drop_caches_err = True
 
-def start_blktrace(trace, str, device):
+def start_blktrace(trace, blktrace_str, device):
     if not trace:
         return 0
-    trace = "%s-%s-%s" % (trace, str, total_runs)
+    trace = "%s-%s-%s" % (trace, blktrace_str, total_runs)
     return os.spawnlp(os.P_NOWAIT, "blktrace", "-d", device, "-o", trace)
 
 def stop_blktrace(pid):
@@ -550,7 +551,7 @@ if options.trace and not options.device:
         sys.exit(1)
 
 bufsize = options.buffer_size
-buf = 'a' * bufsize
+buf = b'a' * bufsize
 benchdir = options.directory
 run_syncs = False
 
@@ -571,7 +572,7 @@ total_runs = 0
 drop_caches_err = 0
 
 pid = start_blktrace(options.trace, "create-dirs", options.device)
-for x in xrange(0, options.initial_dirs):
+for x in range(0, options.initial_dirs):
     dirname = "kernel-%d" % x
     mbs = run_directory(dset.unpatched, dirname, "create dir")
     dset.unpatched_dirs[dirname] = 1
@@ -602,7 +603,7 @@ if options.makej:
     run_syncs = False
 
     pid = start_blktrace(options.trace, "read-dirs", options.device)
-    for x in xrange(3):
+    for x in range(3):
         read_one_dir(dset, rnd)
         total_runs += 1
     stop_blktrace(pid)
