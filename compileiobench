@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 #
-# sample usage: compilebench -D some_working_dir see compilebench -h for more
-#
-# compilebench aims to age the filesystem by simulating a kernel compile
+# compileiobench aims to age the filesystem by simulating a kernel compile
 # workload.  The dataset files are used to record the name and sizes of the
 # files in a kernel tree in 4 different states:
 #
@@ -30,10 +28,10 @@
 # iteration is over.
 #
 # The goal is to benchmark the allocator and directory locality.  So,
-# compilebnech tries to take filesystem caches out of the picture whenever
-# possible.  This can be turned off by running with --no-sync, but the
-# results are less reliable because that cache can either slow down (when
-# writeback is in progress) or speed up (when directory contents are cached)
+# compileiobench tries to take filesystem caches out of the picture whenever
+# possible.  This can be turned off by running with --no-sync --no-drop-caches,
+# but the results are less reliable because that cache can either slow down
+# (when writeback is in progress) or speed up (when directory contents are cached)
 # a given operation at strange times.
 #
 
@@ -469,7 +467,7 @@ def print_stat(stat, tag, desc):
 def print_all_stats(dset):
     print("\nrun complete:")
     print("=" * 74)
-    print_stat(dset.initial_create_stats, "intial create", "MB/s")
+    print_stat(dset.initial_create_stats, "initial create", "MB/s")
     print_stat(dset.create_stats, "create", "MB/s")
     print_stat(dset.patch_stats, "patch", "MB/s")
     print_stat(dset.compile_stats, "compile", "MB/s")
@@ -481,17 +479,13 @@ def print_all_stats(dset):
     print_stat(dset.stat_stats, "stat tree", "seconds")
     print_stat(dset.stat_compiled_stats, "stat compiled tree", "seconds")
 
-def drop_caches():
-    global drop_caches_err
+def maybe_drop_caches():
+    if not options.no_drop_caches:
+        fp = open('/proc/sys/vm/drop_caches', 'w')
+        fp.write('3')
+        fp.close()
+        sys.stderr.write('[DROP caches] echo 3 > /proc/sys/vm/drop_caches\n')
 
-    if not drop_caches_err and not options.no_sync:
-        try:
-            fp = open('/proc/sys/vm/drop_caches', 'w')
-            fp.write('3')
-            fp.close()
-        except:
-            sys.stderr.write("error on drop caches, will skip it from now on\n")
-            drop_caches_err = True
 
 def start_blktrace(trace, blktrace_str, device):
     if not trace:
@@ -531,7 +525,7 @@ parser.add_option("-i", "--initial-dirs",
 parser.add_option("-r", "--runs", help="number of rand op runs", type="int",
                   default=100)
 parser.add_option("-D", "--directory", help="working directory",
-                  default="/mnt/default")
+                  default="tmp-compileiobench")
 parser.add_option("-s", "--sources", help="data set source file directory",
                   default=".")
 parser.add_option("-t", "--trace", help="blktrace output file",
@@ -541,7 +535,10 @@ parser.add_option("-d", "--device", help="blktrace device",
 parser.add_option("-m", "--makej", default=False, action="store_true",
                   help="simulate a make -j on the initial dirs and exit")
 parser.add_option("-n", "--no-sync",
-                   help="don't sync and drop caches between each iteration",
+                   help="don't sync between each iteration",
+                   default=False, action="store_true")
+parser.add_option("-N", "--no-drop-caches",
+                   help="don't drop caches between each iteration",
                    default=False, action="store_true")
 
 (options, args) = parser.parse_args()
@@ -549,6 +546,11 @@ parser.add_option("-n", "--no-sync",
 if options.trace and not options.device:
         sys.stderr.write("No blktrace device specified\n")
         sys.exit(1)
+
+if not options.no_drop_caches and not os.access('/proc/sys/vm/drop_caches', os.W_OK):
+    sys.stderr.write("No permission to drop caches by writing to /proc/sys/vm/drop_caches\n")
+    sys.stderr.write("Either run with sudo or pass the flag --no-drop-caches\n")
+    sys.exit(1)
 
 bufsize = options.buffer_size
 buf = b'a' * bufsize
@@ -562,14 +564,13 @@ if not os.path.exists(benchdir):
     sys.stderr.write("creating %s\n" % benchdir)
     os.makedirs(benchdir)
 
-sys.stderr.write("using working directory %s, %d intial dirs %d runs\n" %
+sys.stderr.write("using working directory %s, %d initial dirs %d runs\n" %
                  (benchdir, options.initial_dirs, options.runs))
 
 dset = dataset(options.sources, rnd)
 signal.signal(signal.SIGTERM, handler_func(dset))
 signal.signal(signal.SIGINT, handler_func(dset))
 total_runs = 0
-drop_caches_err = 0
 
 pid = start_blktrace(options.trace, "create-dirs", options.device)
 for x in range(0, options.initial_dirs):
@@ -584,6 +585,7 @@ for x in range(0, options.initial_dirs):
 if not options.no_sync:
     run_syncs = True
     maybe_sync()
+    sys.stderr.write('Execute sync\n')
 
 stop_blktrace(pid)
 
@@ -599,7 +601,7 @@ if options.makej:
     run_syncs = want_sync
     maybe_sync()
     stop_blktrace(pid)
-    drop_caches()
+    maybe_drop_caches()
     run_syncs = False
 
     pid = start_blktrace(options.trace, "read-dirs", options.device)
@@ -610,7 +612,7 @@ if options.makej:
 
     run_syncs = want_sync
     maybe_sync()
-    drop_caches()
+    maybe_drop_caches()
 
     pid = start_blktrace(options.trace, "rm-dirs", options.device)
     run_syncs = False
@@ -627,7 +629,7 @@ if options.makej:
     sys.exit(0)
 
 while total_runs < options.runs:
-    drop_caches()
+    maybe_drop_caches()
     func = rnd.choice(ops)
     total_runs += func(dset, rnd)
 
